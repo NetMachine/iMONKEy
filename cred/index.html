@@ -46,8 +46,10 @@ select{width:100%;padding:12px;border-radius:10px;border:1px solid #334;backgrou
 <label>…o pega aquí el texto completo de la lista (#EXTM3U…)</label><textarea id="m3utext" rows="8" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:12px" autocomplete="off"></textarea>
 <p class="s" id="m3uinfo"></p>
 </div>
-<label>Nombre de la lista (mismo nombre = sobrescribe esa lista)</label><input id="name" autocomplete="off" placeholder="Mi suscripción">
+<label>Nombre de la lista (mismo nombre = sobrescribe esa lista; se propone el siguiente IMKServer)</label><input id="name" autocomplete="off" placeholder="IMKServer1">
 <label>Clave de cifrado (la misma que pones una vez en la tele, mín. 10 caracteres)</label><input id="key" type="password" autocomplete="off">
+<p class="s" id="keyinfo" style="margin:6px 0 0"></p>
+<button id="forgetkey" class="sec" style="margin-top:8px">Olvidar clave</button>
 <button id="save">Cifrar y guardar</button>
 <button id="check" class="sec">Ver credenciales guardadas</button>
 <div id="items"></div>
@@ -82,6 +84,22 @@ const b64=u=>btoa(String.fromCharCode(...new Uint8Array(u))),ub64=s=>Uint8Array.
 function say(t,c){$("msg").textContent=t;$("msg").className=c||""}
 if(!window.isSecureContext||!crypto.subtle){say("Abre esta página con https:// para poder cifrar.","err")}
 $("tok").value=localStorage.getItem("ghtok")||"";
+/* 360 (2.8.6): la clave de cifrado se recuerda en este navegador (hasta borrar sus datos) y se rellena sola al volver */
+const KEYSTORE="imk_credkey";
+function keyInfo(){$("keyinfo").textContent=localStorage.getItem(KEYSTORE)?"Clave recordada en este navegador (se borra con «Olvidar clave» o al borrar los datos del navegador).":""}
+function rememberKey(pw){if(pw&&pw.length>=10){try{localStorage.setItem(KEYSTORE,pw)}catch(e){}keyInfo()}}
+$("key").value=localStorage.getItem(KEYSTORE)||"";keyInfo();
+$("forgetkey").onclick=()=>{localStorage.removeItem(KEYSTORE);$("key").value="";keyInfo();say("Clave olvidada en este navegador.","ok")};
+/* 360 (2.8.6): nombre propuesto = IMKServer<mayor número en c.json + 1> (si no hay, IMKServer1) */
+let autoName=null;
+function nextName(items){let mx=0;(items||[]).forEach(o=>{const m=/^IMKServer(\d+)$/i.exec((o&&o.name||"").trim());if(m)mx=Math.max(mx,parseInt(m[1],10))});return "IMKServer"+(mx+1)}
+function suggestName(items){const cur=$("name").value.trim();if(!cur||cur===autoName){autoName=nextName(items);$("name").value=autoName}}
+async function readForSuggest(pw){
+ if(localStorage.getItem("ghtok"))return (await readAll(pw)).items;
+ const g=await fetch(RAW+"?t="+Date.now(),{cache:"no-store"});if(g.status===404)return[];if(!g.ok)throw new Error("raw "+g.status);
+ const f=await g.json();const p=JSON.parse(dec.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:ub64(f.iv)},await derive(pw,ub64(f.salt)),ub64(f.ct))));
+ return Array.isArray(p.items)?p.items:[p]}
+async function autoSuggest(){const pw=$("key").value;if(pw.length<10)return;try{const items=await readForSuggest(pw);rememberKey(pw);suggestName(items)}catch(e){}}
 $("savetok").onclick=()=>{localStorage.setItem("ghtok",$("tok").value.trim());say("Token guardado en este navegador.","ok")};
 async function derive(pw,salt){const k=await crypto.subtle.importKey("raw",enc.encode(pw),"PBKDF2",false,["deriveKey"]);
  return crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:ITER,hash:"SHA-256"},k,{name:"AES-GCM",length:256},false,["encrypt","decrypt"])}
@@ -103,6 +121,7 @@ async function writeAll(pw,sha,items){
  const file=JSON.stringify({v:1,kdf:"PBKDF2-SHA256",iter:ITER,alg:"AES-256-GCM",salt:b64(salt),iv:b64(iv),ct:b64(ct),updated},null,1);
  const r=await fetch(API,{method:"PUT",headers:hdr(),body:JSON.stringify({message:"cred update",branch:BRANCH,content:btoa(file),sha})});
  if(!r.ok)throw new Error("GitHub rechazó el guardado ("+r.status+"). Revisa el token.");return updated}
+$("key").onchange=()=>{autoSuggest()};
 $("ctype").onchange=()=>{const v=$("ctype").value;$("fx").className=v==="xtream"?"":"hid";$("fs").className=v==="stalker"?"":"hid";$("fm").className=v==="m3u"?"":"hid"};
 /* 209: deja solo lo que la app usa (#EXTINF, opciones de reproducción y enlaces) y cuenta los canales */
 function cleanM3u(txt){const out=["#EXTM3U"];let n=0;
@@ -146,18 +165,18 @@ $("save").onclick=async()=>{try{
  if(!name) return say("Escribe el nombre de la lista (si ya existe en la app, se sobrescribe).","err");
  if(pw.length<10) return say("La clave de cifrado debe tener al menos 10 caracteres.","err");
  if(!localStorage.getItem("ghtok")) return say("Primero guarda el token de GitHub.","err");
- say("Leyendo lo guardado…");const cur=await readAll(pw);
+ say("Leyendo lo guardado…");const cur=await readAll(pw);rememberKey(pw);
  const exists=cur.items.some(o=>same(o.name,name));
  const items=cur.items.filter(o=>!same(o.name,name));const now=new Date().toISOString();
  if(m3u){items.push(m3uurl?{type:"m3u",url:m3uurl,name,updated:now}:{type:"m3u",text:m3uc.text,name,updated:now})}
  else if(stb){const o={type:"stalker",portal,mac,name,updated:now};if(serial)o.serial=serial;if(device_id)o.device_id=device_id;items.push(o)}
  else items.push({server,username,password,name,updated:now});
  say("Cifrando…");const updated=await writeAll(pw,cur.sha,items);
- $("pass").value="";$("m3utext").value="";$("m3uinfo").textContent="";showItems(items,pw);
+ $("pass").value="";$("m3utext").value="";$("m3uinfo").textContent="";showItems(items,pw);autoName=null;$("name").value="";suggestName(items);
  say((exists?"«"+name+"» reemplazada":"«"+name+"» agregada")+" ("+updated.slice(0,16).replace("T"," ")+" UTC). "+items.length+" credencial(es) guardadas. La app la tomará en su próxima revisión; si en la app ya hay una lista con ese nombre, la sobrescribe.","ok");
 }catch(e){say("Error: "+e.message,"err")}};
 $("check").onclick=async()=>{try{if(!localStorage.getItem("ghtok"))return say("Primero guarda el token de GitHub.","err");
- say("Leyendo…");const cur=await readAll($("key").value);showItems(cur.items,$("key").value);say(cur.items.length+" credencial(es) guardadas.","ok")}catch(e){say(e.message,"err")}};
+ say("Leyendo…");const cur=await readAll($("key").value);rememberKey($("key").value);suggestName(cur.items);showItems(cur.items,$("key").value);say(cur.items.length+" credencial(es) guardadas.","ok")}catch(e){say(e.message,"err")}};
 
 /* ---- Estado (2.2): lee cred/s.json (o el origen configurado), lo descifra y lo muestra ---- */
 const ST_DEF={repo:"NetMachine/mk-cfg",branch:"main",path:"cred/s.json"};
@@ -205,5 +224,6 @@ $("stload").onclick=async()=>{const out=$("stout");out.textContent="";try{
  else row(tb,"Últimos errores","ninguno");
  out.appendChild(tb);
 }catch(e){stSay(e.message||String(e),"err")}};
+autoSuggest(); /* 360 (2.8.6): con la clave recordada, el nombre ya viene propuesto */
 </script>
 </body></html>
