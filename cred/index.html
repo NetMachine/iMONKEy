@@ -52,6 +52,14 @@ select{width:100%;padding:12px;border-radius:10px;border:1px solid #334;backgrou
 <button id="forgetkey" class="sec" style="margin-top:8px">Olvidar clave</button>
 <button id="save">Cifrar y guardar</button>
 <button id="check" class="sec">Ver credenciales guardadas</button>
+<details id="svckeys" style="margin-top:12px"><summary>Claves de servicios para todas las teles (TMDB, subtítulos)</summary>
+<p class="s" style="margin:6px 0">Se guardan cifradas dentro del mismo archivo (con la clave de cifrado de arriba). Las teles las leen al revisar la credencial y las usan si no tienen una propia en Ajustes. Vacío = no cambiar; escribe <b>-</b> para borrarla.</p>
+<label>Clave TMDB (clave API v3 o token de lectura v4)</label><input id="tmdb" type="password" autocomplete="off">
+<label>Clave SubDL (opcional, subdl.com › API)</label><input id="subdl" type="password" autocomplete="off">
+<label>Clave OpenSubtitles API nueva (opcional, opensubtitles.com › Consumidores de API)</label><input id="opensubtitles" type="password" autocomplete="off">
+<button id="savesvc" class="sec">Guardar claves de servicios</button>
+<p class="s" id="svcinfo" style="margin:6px 0 0"></p>
+</details>
 <div id="items"></div>
 <p id="msg"></p>
 </div>
@@ -106,6 +114,9 @@ async function derive(pw,salt){const k=await crypto.subtle.importKey("raw",enc.e
 const API=`https://api.github.com/repos/${OWNER}/${REPO}/contents/${PATH}`;
 function hdr(){return{Authorization:"Bearer "+localStorage.getItem("ghtok"),Accept:"application/vnd.github+json"}}
 /* Lee el archivo actual: {sha, items}. Formato antiguo (una sola credencial) se convierte en lista. */
+/* 388b (2.9.1): claves de servicios (tmdb…) en el mismo JSON cifrado, junto a items; se conservan al guardar credenciales */
+let EXTRA={};
+const SVC=["tmdb","subdl","opensubtitles"];
 async function readAll(pw){
  const g=await fetch(API+"?ref="+BRANCH+"&t="+Date.now(),{headers:hdr(),cache:"no-store"});
  if(g.status===404)return{sha:undefined,items:[]};
@@ -113,11 +124,12 @@ async function readAll(pw){
  const j=await g.json(),f=JSON.parse(atob(j.content.replace(/\n/g,"")));
  let p;try{p=JSON.parse(dec.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:ub64(f.iv)},await derive(pw,ub64(f.salt)),ub64(f.ct))))}
  catch(e){throw new Error("No se pudo descifrar lo guardado con esa clave. No guardo nada para no perder tus otras credenciales.")}
+ EXTRA={};SVC.forEach(k=>{if(p&&typeof p[k]==="string"&&p[k])EXTRA[k]=p[k]});
  return{sha:j.sha,items:Array.isArray(p.items)?p.items:[p]}}
 async function writeAll(pw,sha,items){
  const updated=new Date().toISOString();
  const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
- const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv},await derive(pw,salt),enc.encode(JSON.stringify({items,updated})));
+ const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv},await derive(pw,salt),enc.encode(JSON.stringify(Object.assign({},EXTRA,{items,updated}))));
  const file=JSON.stringify({v:1,kdf:"PBKDF2-SHA256",iter:ITER,alg:"AES-256-GCM",salt:b64(salt),iv:b64(iv),ct:b64(ct),updated},null,1);
  const r=await fetch(API,{method:"PUT",headers:hdr(),body:JSON.stringify({message:"cred update",branch:BRANCH,content:btoa(file),sha})});
  if(!r.ok)throw new Error("GitHub rechazó el guardado ("+r.status+"). Revisa el token.");return updated}
@@ -175,8 +187,17 @@ $("save").onclick=async()=>{try{
  $("pass").value="";$("m3utext").value="";$("m3uinfo").textContent="";showItems(items,pw);autoName=null;$("name").value="";suggestName(items);
  say((exists?"«"+name+"» reemplazada":"«"+name+"» agregada")+" ("+updated.slice(0,16).replace("T"," ")+" UTC). "+items.length+" credencial(es) guardadas. La app la tomará en su próxima revisión; si en la app ya hay una lista con ese nombre, la sobrescribe.","ok");
 }catch(e){say("Error: "+e.message,"err")}};
+$("savesvc").onclick=async()=>{try{const pw=$("key").value;
+ if(pw.length<10)return say("Escribe la clave de cifrado (mín. 10 caracteres).","err");
+ if(!localStorage.getItem("ghtok"))return say("Primero guarda el token de GitHub.","err");
+ say("Leyendo lo guardado…");const cur=await readAll(pw);rememberKey(pw);let ch=[];
+ SVC.forEach(k=>{const v=($(k).value||"").trim();if(!v)return;if(v==="-"){delete EXTRA[k];ch.push(k+" borrada")}else{EXTRA[k]=v;ch.push(k+" guardada")}});
+ if(!ch.length)return say("No escribiste ninguna clave.","err");
+ say("Cifrando…");await writeAll(pw,cur.sha,cur.items);SVC.forEach(k=>$(k).value="");svcInfo();
+ say("Claves de servicios: "+ch.join(", ")+". Las teles las toman en su próxima revisión de la credencial.","ok")}catch(e){say("Error: "+e.message,"err")}};
+function svcInfo(){$("svcinfo").textContent=SVC.map(k=>k.toUpperCase()+": "+(EXTRA[k]?"guardada (…"+EXTRA[k].slice(-4)+")":"no guardada")).join(" · ")}
 $("check").onclick=async()=>{try{if(!localStorage.getItem("ghtok"))return say("Primero guarda el token de GitHub.","err");
- say("Leyendo…");const cur=await readAll($("key").value);rememberKey($("key").value);suggestName(cur.items);showItems(cur.items,$("key").value);say(cur.items.length+" credencial(es) guardadas.","ok")}catch(e){say(e.message,"err")}};
+ say("Leyendo…");const cur=await readAll($("key").value);rememberKey($("key").value);suggestName(cur.items);showItems(cur.items,$("key").value);svcInfo();say(cur.items.length+" credencial(es) guardadas.","ok")}catch(e){say(e.message,"err")}};
 
 /* ---- Estado (2.2): lee cred/s.json (o el origen configurado), lo descifra y lo muestra ---- */
 const ST_DEF={repo:"NetMachine/mk-cfg",branch:"main",path:"cred/s.json"};
